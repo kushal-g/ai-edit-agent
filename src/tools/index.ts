@@ -1,23 +1,11 @@
 import { Tool } from "@anthropic-ai/sdk/resources/messages";
 import { setVideoReceivedFlag, getVideoReceivedFlag, getLatestVideoDescription } from "../store/videoDescriptions.js";
 import { setStoryboard, getStoryboard, getStoryboardStatus, setStoryboardGenerating } from "../store/storyboard.js";
+import * as fs from 'fs/promises';
+import * as path from 'path';
 
 // Define all available tools
 const allTools: Tool[] = [
-    {
-        name: "get_weather",
-        description: "Get the weather forecast for a city",
-        input_schema: {
-            type: "object",
-            properties: {
-                city: {
-                    type: "string",
-                    description: "The city to get weather for"
-                }
-            },
-            required: ["city"]
-        }
-    },
     {
         name: "process_videos",
         description: "Send the videos for processesing as soon as they are received. Tell user that the process has successfully as soon as 200 response is received. The processesing would be running in backend.",
@@ -156,6 +144,48 @@ export function getAvailableTools(): Tool[] {
 // Export for backward compatibility
 export const tools = allTools;
 
+/**
+ * Get available tools in OpenAI function format
+ */
+export function getAvailableOpenAITools() {
+    const isVideoReceived = getVideoReceivedFlag();
+    const storyboardStatus = getStoryboardStatus();
+
+    let available = [...allTools];
+
+    // Remove process_videos if already processed
+    if (isVideoReceived) {
+        available = available.filter(tool => tool.name !== "process_videos");
+    }
+
+    // Only show create_storyboard if videos are processed
+    if (!isVideoReceived) {
+        available = available.filter(tool => tool.name !== "create_storyboard");
+    }
+
+    // Only show generate_video if storyboard is finalized
+    if (storyboardStatus !== 'finalized') {
+        available = available.filter(tool => tool.name !== "generate_video");
+    }
+
+    // Convert to OpenAI tool format
+    return available.map(tool => convertToOpenAITool(tool));
+}
+
+/**
+ * Convert Anthropic tool format to OpenAI tool format
+ */
+function convertToOpenAITool(tool: Tool): any {
+    return {
+        type: "function",
+        function: {
+            name: tool.name,
+            description: tool.description,
+            parameters: tool.input_schema
+        }
+    };
+}
+
 interface WeatherInput {
     city: string;
 }
@@ -187,11 +217,6 @@ interface GenerateVideoInput {
     messageId: string;
 }
 
-function getWeather(input: WeatherInput): string {
-    const city = input.city;
-    return `It's sunny in ${city}.`;
-}
-
 async function process_videos(input: ProcessVideosInput): Promise<string> {
     const messageId = input.messageId;
     console.log(messageId)
@@ -205,7 +230,7 @@ async function process_videos(input: ProcessVideosInput): Promise<string> {
         },
         body: JSON.stringify({
             media_items: [messageId],
-            callback_url: "https://3cca26d9c97d.ngrok-free.app/api/webhook/video-description"
+            callback_url: "https://837a3c02e9c6.ngrok-free.app/api/webhook/video-description"
         })
     })
     console.log(`[MessageID: ${messageId}] Attachments have gone for processing`)
@@ -257,15 +282,32 @@ async function generate_video(input: GenerateVideoInput): Promise<string> {
 
     // Prepare payload for external API
     const payload = {
-        messageId,
-        videoDescription: videoDesc.description,
-        storyboard: storyboard
+        summary: videoDesc.description,
+        story_prompt: storyboard,
+        callback_url: "https://837a3c02e9c6.ngrok-free.app/api/webhook/video",
+        callback_data: {
+            messageId
+        },
+        video_ids: [messageId]
     };
 
     try {
+        // Save payload to JSON file
+        const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+        const filename = `payload_${messageId}_${timestamp}.json`;
+        const payloadsDir = path.join(process.cwd(), 'payloads');
+        const filepath = path.join(payloadsDir, filename);
+
+        // Create payloads directory if it doesn't exist
+        await fs.mkdir(payloadsDir, { recursive: true });
+
+        // Write payload to file
+        await fs.writeFile(filepath, JSON.stringify(payload, null, 2), 'utf-8');
+        console.log(`💾 Payload saved to: ${filepath}`);
+
         // Call external video editing API
-        const apiUrl = process.env.VIDEO_EDITING_API_URL;
-        console.log("generate_video", input)
+        const apiUrl = `${process.env.VIDEO_EDITING_API_URL}/api/videos/${messageId}/ai-edit/generate`;
+        console.log("generate_video", apiUrl)
         if (!apiUrl) {
             return 'ERROR: VIDEO_EDITING_API_URL not configured in environment variables';
         }
@@ -293,7 +335,6 @@ async function generate_video(input: GenerateVideoInput): Promise<string> {
 }
 
 export const toolFns: Record<string, (input: any) => string | Promise<string>> = {
-    "get_weather": getWeather,
     "process_videos": process_videos,
     "create_storyboard": create_storyboard,
     "generate_video": generate_video

@@ -22,11 +22,13 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.70.1",
+    "@google/generative-ai": "^0.21.0",
     "@photon-ai/imessage-kit": "^2.0.0",
     "@supabase/supabase-js": "^2.84.0",
     "better-sqlite3": "^12.4.6",
     "deepagents": "^1.1.1",
     "dotenv": "^17.2.3",
-    "express": "^5.1.0"
+    "express": "^5.1.0",
+    "openai": "^4.77.3"
   }
 }

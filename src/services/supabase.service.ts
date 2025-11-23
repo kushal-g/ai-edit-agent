@@ -321,7 +321,6 @@ class SupabaseService {
       const serverStartTime = getServerStartTime();
       if (serverStartTime) {
         result = result.filter((msg, idx) => {
-          console.log(idx, msg.text, msg.timestamp, serverStartTime, msg.timestamp >= serverStartTime)
           return msg.timestamp >= serverStartTime
         });
         console.log(`🕐 Filtered to ${result.length} messages after server start (${serverStartTime.toISOString()})`);

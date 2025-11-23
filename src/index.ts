@@ -23,7 +23,8 @@ app.get('/', (_req: Request, res: Response) => {
       unread: 'GET /api/webhook/messages/unread',
       watchChat: 'POST /api/webhook/watch-chat',
       notifications: 'POST /api/webhook/notifications',
-      videoDescription: 'POST /api/webhook/video-description'
+      videoDescription: 'POST /api/webhook/video-description',
+      video: 'POST /api/webhook/video'
     }
   });
 });

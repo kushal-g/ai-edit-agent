@@ -96,9 +96,9 @@ class IMessageService {
     console.log(`\n🔄 Processing ${this.pendingMessages.length} pending message(s)`);
 
     try {
-      // Check if Anthropic API key is configured
-      if (!process.env.ANTHROPIC_API_KEY) {
-        console.log('⚠️  Anthropic API key not configured - skipping auto-reply');
+      // Check if OpenRouter API key is configured
+      if (!process.env.OPENROUTER_KEY) {
+        console.log('⚠️  OpenRouter API key not configured - skipping auto-reply');
         this.pendingMessages = [];
         return;
       }

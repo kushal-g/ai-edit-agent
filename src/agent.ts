@@ -1,11 +1,12 @@
-import Anthropic from '@anthropic-ai/sdk';
-import { getAvailableTools, toolFns } from "./tools/index.js";
+import OpenAI from 'openai';
+import { getAvailableOpenAITools, toolFns } from "./tools/index.js";
 import { getSupabaseService } from "./services/supabase.service.js";
 import { getVideoReceivedFlag, getAllVideoDescriptions } from "./store/videoDescriptions.js";
 import { getStoryboard, getStoryboardStatus } from "./store/storyboard.js";
 
-const client = new Anthropic({
-    apiKey: process.env.ANTHROPIC_API_KEY
+const openai = new OpenAI({
+    apiKey: process.env.OPENROUTER_KEY || '',
+    baseURL: 'https://openrouter.ai/api/v1'
 });
 
 export async function runAgent(chatId: string): Promise<string> {
@@ -13,21 +14,62 @@ export async function runAgent(chatId: string): Promise<string> {
     const supabaseService = getSupabaseService();
     const history = await supabaseService.getConversationHistory(chatId);
 
-    // Build messages array from conversation history
-    const messages: Anthropic.MessageParam[] = [];
-
     const isVideoReceived = getVideoReceivedFlag();
+
+    // Build system instruction
+    let systemInstruction = `You are a video editing assistant helping users create engaging videos from their raw footage.
+
+Your workflow:
+1. When videos arrive, wait for video analysis to complete, then present a summary
+2. Based on the video analysis, suggest a complete storyboard that matches the content but only give high level details to user.
+3. Collaborate with the user to refine the storyboard through conversation
+4. When the user approves, finalize the storyboard
+5. Generate the edited video after user approval
+
+Guidelines:
+- Keep your messages short. Only make it long when asking user for final confirmation.
+- Be conversational and creative when suggesting storyboards
+- Ask clarifying questions about the user's vision and goals
+- Iterate on the storyboard based on user feedback
+- Clearly present the storyboard structure before finalizing
+- Only generate video after user approves
+- ONLY RESPOND IN ENGLISH USING PLAIN TEXT AND EMOJIS.
+- DO NOT USE MARKDOWN. DO NOT USE ASTERISK.
+- DO NOT USE MARKDOWN. DO NOT USE ASTERISK.
+- DO NOT USE MARKDOWN. DO NOT USE ASTERISK.
+`;
+
+    // Add video descriptions to system instruction if available
+    if (isVideoReceived) {
+        const videoDescs = getAllVideoDescriptions();
+        if (videoDescs.length > 0) {
+            const videoContext = JSON.stringify(videoDescs, null, 2)
+            systemInstruction += `\n\n[VIDEO ANALYSIS COMPLETE]\n\n${videoContext}\n\nPlease review the video analysis and help the user create a storyboard for editing.`;
+        }
+    }
+
+    // Add storyboard context if it exists
+    const currentStoryboard = getStoryboard();
+    const storyboardStatus = getStoryboardStatus();
+    if (currentStoryboard && storyboardStatus) {
+        systemInstruction += `\n\n[CURRENT STORYBOARD - Status: ${storyboardStatus}]\n${JSON.stringify(currentStoryboard, null, 2)}`;
+    }
+
+    // Convert conversation history to OpenAI format
+    const messages: any[] = [
+        { role: "system", content: systemInstruction }
+    ];
 
     history.forEach((msg) => {
         const role = msg.isFromMe ? "assistant" : "user";
-        const contentParts: string[] = [];
+        const parts: string[] = [];
 
         // Add message ID
-        contentParts.push(`[Message ID: ${msg.messageId}]`);
+        parts.push(`[Message ID: ${msg.messageId}]`);
 
         // Add message text if available
         if (msg.text) {
-            contentParts.push(msg.text);
+            parts.push(msg.text);
         }
 
         // Add attachment information
@@ -41,122 +83,104 @@ export async function runAgent(chatId: string): Promise<string> {
                     attachmentInfo += ` (stored at: ${att.storagePath})`;
                 }
                 attachmentInfo += ']';
-                contentParts.push(attachmentInfo);
+                parts.push(attachmentInfo);
             });
         }
 
         // Only add message if it has content (beyond just the message ID)
-        if (contentParts.length > 1) {
+        if (parts.length > 1) {
             messages.push({
-                role: role as "user" | "assistant",
-                content: contentParts.join('\n')
+                role: role,
+                content: parts.join('\n')
             });
         }
     });
 
-    // If no history, add a default message
-    if (messages.length === 0) {
+    // Get available tools
+    const availableTools = getAvailableOpenAITools();
+    console.log(`🔧 Available tools: ${availableTools.map((t: any) => t.function.name).join(', ')}`);
+
+    // If no user messages, add a continuation prompt
+    if (messages.length === 1) {
         messages.push({
             role: "user",
-            content: "Hello"
+            content: "Continue our conversation"
         });
     }
 
-    // Add system prompt to guide the agent's behavior
-    const systemPrompt = `You are a video editing assistant helping users create engaging videos from their raw footage.
+    console.log("📋 Sending message to LLM");
+    console.log(`📨 Messages count: ${messages.length}`);
 
-Your workflow:
-1. When videos arrive, wait for video analysis to complete, then present a summary
-2. Based on the video analysis, suggest a complete storyboard that matches the content
-3. Collaborate with the user to refine the storyboard through conversation
-4. When the user approves, finalize the storyboard
-5. Generate the edited video only after explicit user approval
-
-Guidelines:
-- Be conversational and creative when suggesting storyboards
-- Ask clarifying questions about the user's vision and goals
-- Iterate on the storyboard based on user feedback
-- Clearly present the storyboard structure before finalizing
-- Only generate video after user explicitly approves`;
-
-    messages.unshift({
-        role: "user",
-        content: systemPrompt
-    });
-
-    // Inject video descriptions if available
-    if (isVideoReceived) {
-        const videoDescs = getAllVideoDescriptions();
-        if (videoDescs.length > 0) {
-            const videoContext = videoDescs.map(desc =>
-                `Video Analysis (Message ID: ${desc.messageId}):\n${JSON.stringify(desc.description, null, 2)}`
-            ).join('\n\n');
-
-            messages.push({
-                role: "user",
-                content: `[VIDEO ANALYSIS COMPLETE]\n\n${videoContext}\n\nPlease review the video analysis and help the user create a storyboard for editing.`
-            });
-        }
-    }
-
-    // Inject storyboard context if it exists
-    const currentStoryboard = getStoryboard();
-    const storyboardStatus = getStoryboardStatus();
-    if (currentStoryboard && storyboardStatus) {
-        messages.push({
-            role: "user",
-            content: `[CURRENT STORYBOARD - Status: ${storyboardStatus}]\n${JSON.stringify(currentStoryboard, null, 2)}`
-        });
-    }
-
-    console.log("📋 Messages being sent to API:", JSON.stringify(messages, null, 2));
-
-    // Get available tools based on current state
-    const availableTools = getAvailableTools();
-    console.log(`🔧 Available tools: ${availableTools.map(t => t.name).join(', ')}`);
-
-    const response = await client.messages.create({
-        model: "claude-3-7-sonnet-latest",
-        max_tokens: 1024,
+    // Create chat completion
+    const completion = await openai.chat.completions.create({
+        model: process.env.MODEL_NAME || "google/gemini-2.0-flash-exp:free",
         messages: messages,
-        tools: availableTools
+        tools: availableTools.length > 0 ? availableTools : undefined,
+        tool_choice: availableTools.length > 0 ? "auto" : undefined
     });
 
-    // Handle tool use
-    if (response.stop_reason === "tool_use") {
-        const toolUse = response.content.find(block => block.type === "tool_use");
+    const response = completion.choices[0].message;
+    console.log("✅ Received response from LLM");
+    console.log("📝 Response:", JSON.stringify(response, null, 2));
 
-        if (toolUse && toolUse.type === "tool_use") {
-            console.log("response", response.content);
+    // Handle function calls
+    if (response.tool_calls && response.tool_calls.length > 0) {
+        console.log(`🔧 Function calls detected: ${response.tool_calls.map((tc: any) => tc.function.name).join(', ')}`);
 
-            const fn = toolFns[toolUse.name];
-            const toolResult = await fn(toolUse.input);
+        // Add assistant's response with tool calls to messages
+        messages.push(response);
 
-            // Continue conversation with tool result
-            messages.push({ role: "assistant", content: response.content });
-            messages.push({
-                role: "user",
-                content: [{
-                    type: "tool_result",
-                    tool_use_id: toolUse.id,
-                    content: toolResult
-                }]
-            });
+        // Execute all function calls
+        const toolResults = await Promise.all(
+            response.tool_calls.map(async (toolCall: any) => {
+                const fn = toolFns[toolCall.function.name];
+                if (!fn) {
+                    console.error(`❌ Function ${toolCall.function.name} not found`);
+                    return {
+                        tool_call_id: toolCall.id,
+                        role: "tool" as const,
+                        content: JSON.stringify({ error: `Function ${toolCall.function.name} not implemented` })
+                    };
+                }
 
-            const finalResponse = await client.messages.create({
-                model: "claude-3-7-sonnet-latest",
-                max_tokens: 1024,
-                messages: messages,
-                tools: availableTools
-            });
+                try {
+                    const args = JSON.parse(toolCall.function.arguments);
+                    const result = await fn(args);
+                    console.log(`✅ Executed ${toolCall.function.name}`);
+                    return {
+                        tool_call_id: toolCall.id,
+                        role: "tool" as const,
+                        content: JSON.stringify({ result: result })
+                    };
+                } catch (error) {
+                    console.error(`❌ Error executing ${toolCall.function.name}:`, error);
+                    return {
+                        tool_call_id: toolCall.id,
+                        role: "tool" as const,
+                        content: JSON.stringify({ error: String(error) })
+                    };
+                }
+            })
+        );
 
-            return finalResponse.content[0].type === "text"
-                ? finalResponse.content[0].text
-                : "";
-        }
+        // Add tool results to messages
+        messages.push(...toolResults);
+
+        // Get final response after tool execution
+        const finalCompletion = await openai.chat.completions.create({
+            model: process.env.MODEL_NAME || "google/gemini-2.0-flash-exp:free",
+            messages: messages,
+            tool_choice: "none" // force a direct reply
+        });
+
+        console.log("finalCompletion", JSON.stringify(finalCompletion, null, 3));
+
+        const finalResponse = finalCompletion.choices[0].message.content;
+        console.log("📝 Final response after tools:", finalResponse);
+        return finalResponse || "No response";
     }
 
-    return response.content[0].type === "text"
-        ? response.content[0].text
-        : "";
+    // Return text response
+    console.log("📝 Direct response content:", response.content);
+    return response.content || "No response";
 }
